@@ -1,0 +1,183 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>WebRTC Mesh Optional Screen Share</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    video { width: 300px; height: 200px; background: #000; margin: 5px; }
+    #peers { display: flex; flex-wrap: wrap; }
+    button { margin-right: 5px; padding: 5px 10px; }
+  </style>
+</head>
+<body>
+  <h2>Screen Share (Optional)</h2>
+  <input id="roomId" placeholder="Room ID" value="default" />
+  <button id="joinBtn">Join Room</button>
+  <button id="leaveBtn" disabled>Leave Room</button>
+  <button id="shareBtn" disabled>Start Screen Share</button>
+  <button id="stopBtn" disabled>Stop Sharing</button>
+
+  <h3>Local</h3>
+  <video id="localVideo" autoplay muted playsinline></video>
+
+  <h3>Peers</h3>
+  <div id="peers"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const roomInput = document.getElementById('roomId');
+    const joinBtn = document.getElementById('joinBtn');
+    const leaveBtn = document.getElementById('leaveBtn');
+    const shareBtn = document.getElementById('shareBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const localVideo = document.getElementById('localVideo');
+    const peersDiv = document.getElementById('peers');
+
+    let socket;
+    let localStream = null;
+    const pcs = {};
+    const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+    // --- Join Room ---
+    joinBtn.onclick = () => {
+    socket = io();
+    const roomId = roomInput.value;
+
+    socket.on('existing-peers', others => {
+        others.forEach(id => createOffer(id));
+    });
+
+    socket.on('peer-joined', id => {
+        // Optional: automatically createOffer(id)
+    });
+
+    socket.on('peer-left', id => {
+        if (pcs[id]) pcs[id].close();
+        document.getElementById(id)?.remove();
+        delete pcs[id];
+    });
+
+    socket.on('signal', async ({ fromId, type, payload }) => {
+        if (type === 'offer') await handleOffer(fromId, payload);
+        if (type === 'answer') await handleAnswer(fromId, payload);
+        if (type === 'ice' && pcs[fromId]) await pcs[fromId].addIceCandidate(payload);
+    });
+
+    socket.emit('join', roomId);
+
+    joinBtn.disabled = true;
+    leaveBtn.disabled = false;
+    shareBtn.disabled = false;
+    };
+
+    // --- Leave Room ---
+    leaveBtn.onclick = () => {
+    if (socket) socket.disconnect();
+    for (const id in pcs) pcs[id].close();
+    Object.keys(pcs).forEach(k => delete pcs[k]);
+    if (localStream) localStream.getTracks().forEach(t => t.stop());
+    localStream = null;
+    localVideo.srcObject = null;
+    peersDiv.innerHTML = '';
+
+    joinBtn.disabled = false;
+    leaveBtn.disabled = true;
+    shareBtn.disabled = true;
+    stopBtn.disabled = true;
+    };
+
+    // --- Start Screen Share ---
+    shareBtn.onclick = async () => {
+    try {
+        localStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        localVideo.srcObject = localStream;
+
+        // Add tracks to all existing peer connections
+        for (const id in pcs) {
+        localStream.getTracks().forEach(track => pcs[id].addTrack(track, localStream));
+        }
+
+        shareBtn.disabled = true;
+        stopBtn.disabled = false;
+    } catch (err) {
+        alert('Failed to share screen: ' + err.message);
+    }
+    };
+
+    // --- Stop Screen Share ---
+    stopBtn.onclick = () => {
+    if (!localStream) return;
+    localStream.getTracks().forEach(track => track.stop());
+    localStream = null;
+    localVideo.srcObject = null;
+
+    stopBtn.disabled = true;
+    shareBtn.disabled = false;
+    };
+
+    // --- Peer Connection ---
+    async function createPeerConnection(targetId) {
+    if (pcs[targetId]) return pcs[targetId];
+    const pc = new RTCPeerConnection(rtcConfig);
+
+    // Handle renegotiation when tracks are added/removed
+    pc.onnegotiationneeded = async () => {
+        try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        socket.emit('send-to', { targetId, type: 'offer', payload: offer });
+        } catch (err) {
+        console.error('Negotiation needed error:', err);
+        }
+    };
+
+    // Add tracks if already sharing
+    if (localStream) {
+        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+    }
+
+    pc.onicecandidate = e => {
+        if (e.candidate) {
+        socket.emit('send-to', { targetId, type: 'ice', payload: e.candidate.toJSON() });
+        }
+    };
+
+    pc.ontrack = e => {
+        let vid = document.getElementById(targetId);
+        if (!vid) {
+        vid = document.createElement('video');
+        vid.id = targetId;
+        vid.autoplay = true;
+        vid.playsInline = true;
+        peersDiv.appendChild(vid);
+        }
+        vid.srcObject = e.streams[0];
+    };
+
+    pcs[targetId] = pc;
+    return pc;
+    }
+
+    async function createOffer(targetId) {
+    const pc = await createPeerConnection(targetId);
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    socket.emit('send-to', { targetId, type: 'offer', payload: offer });
+    }
+
+    async function handleOffer(fromId, offer) {
+    const pc = await createPeerConnection(fromId);
+    await pc.setRemoteDescription(offer);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    socket.emit('send-to', { targetId: fromId, type: 'answer', payload: answer });
+    }
+
+    async function handleAnswer(fromId, answer) {
+    const pc = pcs[fromId];
+    if (pc) await pc.setRemoteDescription(answer);
+    }
+  </script>
+</body>
+</html>
