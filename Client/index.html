@@ -90,7 +90,7 @@
     // --- Start Screen Share ---
     shareBtn.onclick = async () => {
     try {
-        localStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        localStream = await navigator.mediaDevices.getDisplayMedia({ video: {width: {ideal: 2560}, height:{ideal: 1440}, frameRate: {ideal: 144} }, audio: true, });
         localVideo.srcObject = localStream;
 
         // Add tracks to all existing peer connections
